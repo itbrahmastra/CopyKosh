@@ -35,6 +35,9 @@ services:
     cap_drop:
       - ALL
     read_only: true
+    networks:
+      - default
+      - ingress-net
 
   # Optional Cloudflare Tunnel sidecar.
   # Start with: docker compose --profile tunnel up -d --build
@@ -55,3 +58,8 @@ services:
     cap_drop:
       - ALL
     read_only: true
+
+networks:
+  ingress-net:
+    name: ingress-net
+    external: true
