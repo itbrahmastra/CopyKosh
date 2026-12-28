@@ -134,3 +134,19 @@ export async function parseJsonResponse<T = Record<string, unknown>>(
     };
   }
 }
+
+export function getBasePath(): string {
+  if (typeof window === 'undefined') return '';
+  const pathname = window.location.pathname;
+  const match = pathname.match(/^(\/[^/?#]+)/);
+  if (match && match[1] && match[1] !== '/' && !match[1].includes('.')) {
+    return match[1];
+  }
+  return '';
+}
+
+export function apiUrl(endpoint: string): string {
+  const base = getBasePath();
+  const normalized = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  return `${base}${normalized}`;
+}

@@ -32,8 +32,10 @@ import {
 } from '../crypto';
 import { QrCodeDisplay } from './QrCodeDisplay';
 import {
+  apiUrl,
   formatBytes,
   formatCountdown,
+  getBasePath,
   parseJsonResponse,
   shortFileLabel,
   type CodeLength,
@@ -233,7 +235,7 @@ export function SendPanel({
         headers.Authorization = `Bearer ${accessToken.trim()}`;
       }
 
-      const response = await fetch('/api/clips', {
+      const response = await fetch(apiUrl('/api/clips'), {
         method: 'POST',
         headers,
         body: formData,
@@ -271,7 +273,7 @@ export function SendPanel({
     setDeletingCode(clip.code);
     setError(null);
     try {
-      const response = await fetch(`/api/clips/${clip.code}`, {
+      const response = await fetch(apiUrl(`/api/clips/${clip.code}`), {
         method: 'DELETE',
         headers: {
           'X-Delete-Token': clip.deleteToken,
@@ -321,7 +323,9 @@ export function SendPanel({
     });
   };
 
-  const baseOrigin = config.publicUrl || window.location.origin;
+  const baseOrigin = config.publicUrl
+    ? config.publicUrl.replace(/\/+$/, '')
+    : `${window.location.origin}${getBasePath()}`;
 
   return (
     <div className="divide-y divide-[#ECEFF3] dark:divide-[#1E2738]">

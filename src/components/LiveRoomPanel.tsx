@@ -38,8 +38,10 @@ import {
 import { CodeInput } from './CodeInput';
 import { QrCodeDisplay } from './QrCodeDisplay';
 import {
+  apiUrl,
   formatBytes,
   formatCountdown,
+  getBasePath,
   parseJsonResponse,
   shortFileLabel,
   type CodeLength,
@@ -241,7 +243,7 @@ export function LiveRoomPanel({
     const connect = () => {
       if (cancelled || manualLeaveRef.current) return;
       const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${wsProto}//${window.location.host}/api/ws/room`;
+      const wsUrl = `${wsProto}//${window.location.host}${getBasePath()}/api/ws/room`;
       setWsState(attempt === 0 ? 'connecting' : 'reconnecting');
 
       const socket = new WebSocket(wsUrl);
@@ -373,7 +375,7 @@ export function LiveRoomPanel({
       setNotice(null);
       try {
         const imported = await importLinkKey(cleanedKey);
-        const res = await fetch('/api/rooms/check', {
+        const res = await fetch(apiUrl('/api/rooms/check'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ code: cleanedCode }),
@@ -437,7 +439,7 @@ export function LiveRoomPanel({
       if (config.requiresAccessToken && accessTokenInput.trim()) {
         headers.Authorization = `Bearer ${accessTokenInput.trim()}`;
       }
-      const res = await fetch('/api/rooms', {
+      const res = await fetch(apiUrl('/api/rooms'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ ttlSeconds: newRoomTtl, codeLength: joinCodeLength }),
@@ -481,7 +483,7 @@ export function LiveRoomPanel({
     setEnding(true);
     setError(null);
     try {
-      await fetch(`/api/rooms/${session.code}`, {
+      await fetch(apiUrl(`/api/rooms/${session.code}`), {
         method: 'DELETE',
         headers: { 'X-Room-Owner-Token': session.ownerToken },
       });
@@ -544,7 +546,7 @@ export function LiveRoomPanel({
       formData.append('senderLabel', deviceLabel.trim() || 'Device');
       formData.append('file', encrypted);
 
-      const res = await fetch(`/api/rooms/${session.code}/files`, {
+      const res = await fetch(apiUrl(`/api/rooms/${session.code}/files`), {
         method: 'POST',
         body: formData,
       });
@@ -592,7 +594,7 @@ export function LiveRoomPanel({
     setDownloadingId(item.id);
     setError(null);
     try {
-      const res = await fetch(`/api/rooms/${session.code}/files/${item.id}`, {
+      const res = await fetch(apiUrl(`/api/rooms/${session.code}/files/${item.id}`), {
         method: 'POST',
       });
       if (!res.ok) {
@@ -632,7 +634,9 @@ export function LiveRoomPanel({
     }
   };
 
-  const baseOrigin = config.publicUrl || window.location.origin;
+  const baseOrigin = config.publicUrl
+    ? config.publicUrl.replace(/\/+$/, '')
+    : `${window.location.origin}${getBasePath()}`;
 
   if (session) {
     const remainingSeconds = Math.max(0, Math.ceil((session.expiresAt - nowMs) / 1000));

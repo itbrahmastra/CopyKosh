@@ -21,6 +21,7 @@ import {
 } from '../crypto';
 import { CodeInput } from './CodeInput';
 import {
+  apiUrl,
   formatBytes,
   formatCountdown,
   parseJsonResponse,
@@ -86,7 +87,7 @@ export function RetrievePanel({
       setNeedsUnlock(false);
 
       try {
-        const response = await fetch('/api/clips/retrieve', {
+        const response = await fetch(apiUrl('/api/clips/retrieve'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ code: cleaned }),
@@ -205,7 +206,7 @@ export function RetrievePanel({
     setDownloadingId(fileId);
     setError(null);
     try {
-      const response = await fetch('/api/clips/download', {
+      const response = await fetch(apiUrl('/api/clips/download'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -261,7 +262,7 @@ export function RetrievePanel({
     setBurning(true);
     setError(null);
     try {
-      const response = await fetch('/api/clips/burn', {
+      const response = await fetch(apiUrl('/api/clips/burn'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

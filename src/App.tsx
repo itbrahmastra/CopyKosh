@@ -4,7 +4,7 @@ import { LiveRoomPanel } from './components/LiveRoomPanel';
 import { RetrievePanel } from './components/RetrievePanel';
 import { SelfHostSection } from './components/SelfHostSection';
 import { SendPanel } from './components/SendPanel';
-import { parseJsonResponse, type CodeLength, type CreatedClip, type ServerConfig } from './types';
+import { apiUrl, parseJsonResponse, type CodeLength, type CreatedClip, type ServerConfig } from './types';
 
 type ActiveTab = 'send' | 'retrieve' | 'room';
 type ThemeMode = 'light' | 'dark';
@@ -104,7 +104,7 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/health')
+    fetch(apiUrl('/api/health'))
       .then((res) => parseJsonResponse<Partial<ServerConfig> & { ok?: boolean }>(res, 'Health check failed'))
       .then((parsed) => {
         const data = parsed.data;
@@ -173,7 +173,7 @@ export default function App() {
     let cancelled = false;
     const checkStatus = async () => {
       try {
-        const res = await fetch('/api/clips/status', {
+        const res = await fetch(apiUrl('/api/clips/status'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

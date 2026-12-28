@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
-import type { ServerConfig } from '../types';
+import { getBasePath, type ServerConfig } from '../types';
 
 interface SelfHostSectionProps {
   config: ServerConfig;
@@ -67,7 +67,7 @@ export function SelfHostSection({ config }: SelfHostSectionProps) {
   const [mode, setMode] = useState<'cli' | 'local' | 'tunnel'>('cli');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const origin = config.publicUrl || (typeof window !== 'undefined' ? window.location.origin : 'https://clip.example.com');
+  const origin = config.publicUrl || (typeof window !== 'undefined' ? `${window.location.origin}${getBasePath()}` : 'https://clip.example.com');
   const authHeader = config.requiresAccessToken ? ' -H "Authorization: Bearer $COPYKOSH_TOKEN"' : '';
 
   const cliSnippets = [
