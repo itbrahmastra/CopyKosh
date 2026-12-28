@@ -35,6 +35,7 @@ import {
   apiUrl,
   formatBytes,
   formatCountdown,
+  getAppBaseUrl,
   getBasePath,
   parseJsonResponse,
   shortFileLabel,
@@ -323,9 +324,7 @@ export function SendPanel({
     });
   };
 
-  const baseOrigin = config.publicUrl
-    ? config.publicUrl.replace(/\/+$/, '')
-    : `${window.location.origin}${getBasePath()}`;
+  const baseOrigin = getAppBaseUrl(config.publicUrl);
 
   return (
     <div className="divide-y divide-[#ECEFF3] dark:divide-[#1E2738]">

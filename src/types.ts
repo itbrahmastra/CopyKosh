@@ -150,3 +150,12 @@ export function apiUrl(endpoint: string): string {
   const normalized = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
   return `${base}${normalized}`;
 }
+
+export function getAppBaseUrl(configPublicUrl?: string | null): string {
+  if (typeof window !== 'undefined') {
+    const origin = window.location.origin;
+    const base = getBasePath();
+    return `${origin}${base}`;
+  }
+  return configPublicUrl ? configPublicUrl.replace(/\/+$/, '') : '';
+}

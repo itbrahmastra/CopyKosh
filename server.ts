@@ -40,7 +40,8 @@ function sanitizePublicUrl(raw: string | undefined): string | null {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    return parsed.origin;
+    const pathname = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${pathname}`;
   } catch {
     return null;
   }
@@ -62,7 +63,8 @@ function getRequestBaseOrigin(req: Request): string {
   const protoHeader = (req.headers['x-forwarded-proto'] || req.protocol || 'http').toString();
   const proto = protoHeader.split(',')[0].trim();
   const host = (req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`).toString().split(',')[0].trim();
-  return `${proto === 'https' ? 'https' : 'http'}://${host}`;
+  const prefix = (req.headers['x-forwarded-prefix'] || '').toString().replace(/\/+$/, '');
+  return `${proto === 'https' ? 'https' : 'http'}://${host}${prefix}`;
 }
 
 function requireAccessToken(req: Request, res: Response, next: NextFunction): void {

@@ -41,6 +41,7 @@ import {
   apiUrl,
   formatBytes,
   formatCountdown,
+  getAppBaseUrl,
   getBasePath,
   parseJsonResponse,
   shortFileLabel,
@@ -634,9 +635,7 @@ export function LiveRoomPanel({
     }
   };
 
-  const baseOrigin = config.publicUrl
-    ? config.publicUrl.replace(/\/+$/, '')
-    : `${window.location.origin}${getBasePath()}`;
+  const baseOrigin = getAppBaseUrl(config.publicUrl);
 
   if (session) {
     const remainingSeconds = Math.max(0, Math.ceil((session.expiresAt - nowMs) / 1000));
