@@ -257,9 +257,9 @@ server {
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
 
-    # Root redirect -> /copykosh/
+    # Root redirect -> /heimdall/ (Homelab Dashboard)
     location = / {
-        return 302 /copykosh/;
+        return 302 /heimdall/;
     }
 
     # CopyKosh trailing-slash normalizer
@@ -419,7 +419,7 @@ fi
 
 # Test 2: HTTPS root redirect
 if curl -k -s -o /dev/null -w "%{http_code}" https://localhost/ | grep -q "302"; then
-  echo -e "  ${GREEN}[PASS]${NC} HTTPS root -> /copykosh/ redirect (HTTP 302)"
+  echo -e "  ${GREEN}[PASS]${NC} HTTPS root -> /heimdall/ redirect (HTTP 302)"
 else
   echo -e "  ${YELLOW}[WARN]${NC} HTTPS root test did not return 302."
 fi
