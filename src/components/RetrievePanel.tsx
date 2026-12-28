@@ -17,6 +17,7 @@ import {
   decryptTextFromBase64Url,
   derivePassphraseKey,
   importLinkKey,
+  type AppKey,
 } from '../crypto';
 import { CodeInput } from './CodeInput';
 import {
@@ -52,13 +53,13 @@ export function RetrievePanel({
   const [error, setError] = useState<string | null>(null);
   const [clip, setClip] = useState<RetrievedClip | null>(null);
   const [decryptedText, setDecryptedText] = useState<string>('');
-  const [unlockKey, setUnlockKey] = useState<CryptoKey | null>(null);
+  const [unlockKey, setUnlockKey] = useState<AppKey | null>(null);
   const [needsUnlock, setNeedsUnlock] = useState(false);
   const [unlockInput, setUnlockInput] = useState('');
   const [copiedText, setCopiedText] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const applyUnlock = useCallback(async (targetClip: RetrievedClip, key: CryptoKey) => {
+  const applyUnlock = useCallback(async (targetClip: RetrievedClip, key: AppKey) => {
     let plainText = '';
     if (targetClip.hasText) {
       plainText = await decryptTextFromBase64Url(targetClip.text, key);
@@ -163,7 +164,7 @@ export function RetrievePanel({
     setUnlocking(true);
     setError(null);
     try {
-      let key: CryptoKey;
+      let key: AppKey;
       if (clip.e2eeMode === 'passphrase') {
         if (!clip.e2eeSalt) throw new Error('Missing encryption salt.');
         const derived = await derivePassphraseKey(unlockInput, clip.e2eeSalt);

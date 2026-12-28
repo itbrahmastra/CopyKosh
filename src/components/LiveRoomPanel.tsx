@@ -33,6 +33,7 @@ import {
   encryptTextToBase64Url,
   generateLinkKey,
   importLinkKey,
+  type AppKey,
 } from '../crypto';
 import { CodeInput } from './CodeInput';
 import { QrCodeDisplay } from './QrCodeDisplay';
@@ -127,7 +128,7 @@ export function LiveRoomPanel({
   const [notice, setNotice] = useState<string | null>(null);
 
   const [session, setSession] = useState<ActiveRoomSession | null>(null);
-  const [cryptoKey, setCryptoKey] = useState<CryptoKey | null>(null);
+  const [cryptoKey, setCryptoKey] = useState<AppKey | null>(null);
   const [wsState, setWsState] = useState<'connecting' | 'connected' | 'reconnecting' | 'closed'>('closed');
   const [peerCount, setPeerCount] = useState(1);
   const [items, setItems] = useState<DecryptedRoomItem[]>([]);
@@ -140,7 +141,7 @@ export function LiveRoomPanel({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const wsRef = useRef<WebSocket | null>(null);
-  const cryptoKeyRef = useRef<CryptoKey | null>(null);
+  const cryptoKeyRef = useRef<AppKey | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const manualLeaveRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -150,7 +151,7 @@ export function LiveRoomPanel({
     cryptoKeyRef.current = cryptoKey;
   }, [cryptoKey]);
 
-  const decryptItem = useCallback(async (raw: RawRoomItem, key: CryptoKey): Promise<DecryptedRoomItem> => {
+  const decryptItem = useCallback(async (raw: RawRoomItem, key: AppKey): Promise<DecryptedRoomItem> => {
     if (raw.kind === 'file') {
       return {
         id: raw.id,
