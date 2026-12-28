@@ -24,6 +24,8 @@ services:
       PUBLIC_URL: "${PUBLIC_URL:-}"
       # Set to true only when traffic arrives exclusively through Cloudflare Tunnel / proxy.
       TRUST_CLOUDFLARE_HEADERS: "${TRUST_CLOUDFLARE_HEADERS:-false}"
+      # Optional Bearer token required for creating drops and live rooms (POST /api/clips, /api/rooms).
+      ACCESS_TOKEN: "${ACCESS_TOKEN:-}"
     # Memory-backed tmpfs ensures encrypted temp blobs never hit persistent disk.
     tmpfs:
       - /data/vault:size=256M,mode=0700,uid=1000,gid=1000

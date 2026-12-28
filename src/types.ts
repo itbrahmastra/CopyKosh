@@ -48,6 +48,10 @@ export interface ServerConfig {
   minTtl: number;
   maxTtl: number;
   defaultTtl: number;
+  minRoomTtl: number;
+  maxRoomTtl: number;
+  defaultRoomTtl: number;
+  maxRoomFileMb: number;
   maxFileSizeMb: number;
   maxVaultMb: number;
   maxFiles: number;
@@ -55,6 +59,7 @@ export interface ServerConfig {
   storageMode: 'disk' | 'memory';
   defaultCodeLength: CodeLength;
   publicUrl: string | null;
+  requiresAccessToken: boolean;
 }
 
 export function formatBytes(bytes: number): string {

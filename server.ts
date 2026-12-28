@@ -1,8 +1,16 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import multer from 'multer';
 import path from 'node:path';
+import {
+  DEFAULT_ROOM_TTL_SECONDS,
+  LiveRoomManager,
+  MAX_ROOM_FILE_BYTES,
+  MAX_ROOM_TTL_SECONDS,
+  MIN_ROOM_TTL_SECONDS,
+} from './server/rooms.ts';
 import {
   EncryptedVault,
   MAX_CIPHERTEXT_TEXT_LENGTH,
@@ -20,6 +28,10 @@ import {
 const PORT = Number.parseInt(process.env.PORT || '3000', 10);
 const isProduction = process.env.NODE_ENV === 'production';
 const TRUST_CLOUDFLARE_HEADERS = (process.env.TRUST_CLOUDFLARE_HEADERS || 'false').toLowerCase() === 'true';
+const ACCESS_TOKEN = (process.env.ACCESS_TOKEN || '').trim();
+const ACCESS_TOKEN_HASH = ACCESS_TOKEN
+  ? crypto.createHash('sha256').update(ACCESS_TOKEN, 'utf8').digest()
+  : null;
 
 function sanitizePublicUrl(raw: string | undefined): string | null {
   if (!raw) return null;
@@ -37,6 +49,40 @@ function sanitizePublicUrl(raw: string | undefined): string | null {
 const PUBLIC_URL = sanitizePublicUrl(process.env.PUBLIC_URL);
 
 const vault = new EncryptedVault();
+const roomManager = new LiveRoomManager(process.env.CLIPBOARD_MASTER_KEY);
+
+function wantsPlainText(req: Request): boolean {
+  if (req.query.format === 'text') return true;
+  const accept = (req.headers.accept || '').toLowerCase();
+  return accept.includes('text/plain') && !accept.includes('application/json');
+}
+
+function getRequestBaseOrigin(req: Request): string {
+  if (PUBLIC_URL) return PUBLIC_URL;
+  const protoHeader = (req.headers['x-forwarded-proto'] || req.protocol || 'http').toString();
+  const proto = protoHeader.split(',')[0].trim();
+  const host = (req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`).toString().split(',')[0].trim();
+  return `${proto === 'https' ? 'https' : 'http'}://${host}`;
+}
+
+function requireAccessToken(req: Request, res: Response, next: NextFunction): void {
+  if (!ACCESS_TOKEN_HASH) {
+    next();
+    return;
+  }
+  const auth = req.headers.authorization || '';
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  if (!bearer) {
+    res.status(401).json({ error: 'Access token required for uploads on this server.' });
+    return;
+  }
+  const presentedHash = crypto.createHash('sha256').update(bearer, 'utf8').digest();
+  if (!crypto.timingSafeEqual(ACCESS_TOKEN_HASH, presentedHash)) {
+    res.status(403).json({ error: 'Invalid access token.' });
+    return;
+  }
+  next();
+}
 
 if (vault.ephemeralKey) {
   console.log(
@@ -178,6 +224,15 @@ const upload = multer({
   },
 });
 
+const roomFileUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_ROOM_FILE_BYTES + 1024,
+    files: 1,
+    fields: 8,
+  },
+});
+
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -199,7 +254,7 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' https://fonts.gstatic.com",
         "img-src 'self' data: blob:",
-        "connect-src 'self'",
+        "connect-src 'self' ws: wss:",
         "object-src 'none'",
         "base-uri 'self'",
         "form-action 'self'",
@@ -224,6 +279,10 @@ app.get('/api/health', (_req: Request, res: Response) => {
     minTtl: MIN_TTL_SECONDS,
     maxTtl: MAX_TTL_SECONDS,
     defaultTtl: vault.defaultTtlSeconds,
+    minRoomTtl: MIN_ROOM_TTL_SECONDS,
+    maxRoomTtl: MAX_ROOM_TTL_SECONDS,
+    defaultRoomTtl: DEFAULT_ROOM_TTL_SECONDS,
+    maxRoomFileMb: Math.round(MAX_ROOM_FILE_BYTES / (1024 * 1024)),
     maxFileSizeMb: Math.round(vault.maxFileSizeBytes / (1024 * 1024)),
     maxVaultMb: Math.round(vault.maxVaultBytes / (1024 * 1024)),
     maxFiles: MAX_FILES_PER_CLIP,
@@ -232,6 +291,7 @@ app.get('/api/health', (_req: Request, res: Response) => {
     codeLengthOptions: SUPPORTED_CODE_LENGTHS,
     defaultCodeLength: vault.defaultCodeLength,
     publicUrl: PUBLIC_URL,
+    requiresAccessToken: Boolean(ACCESS_TOKEN_HASH),
   });
 });
 
@@ -243,6 +303,7 @@ app.get('/api/ready', (_req: Request, res: Response) => {
 app.post(
   '/api/clips',
   createLimiter,
+  requireAccessToken,
   (req: Request, res: Response, next: NextFunction) => {
     const contentType = req.headers['content-type'] || '';
     if (contentType.includes('multipart/form-data')) {
@@ -311,6 +372,12 @@ app.post(
         files,
       });
 
+      if (wantsPlainText(req)) {
+        const shareUrl = `${getRequestBaseOrigin(req)}/?code=${created.code}`;
+        res.status(201).type('text/plain').send(`${created.code}\n${shareUrl}\n`);
+        return;
+      }
+
       res.status(201).json(created);
     } catch (error) {
       if (error instanceof VaultCapacityError) {
@@ -340,7 +407,42 @@ app.post('/api/clips/retrieve', checkLookupLockout, retrieveLimiter, (req: Reque
   }
 
   recordLookupSuccess(req);
+  if (wantsPlainText(req)) {
+    if (clip.e2eeMode !== 'none') {
+      res.status(400).type('text/plain').send('Error: This drop is end-to-end encrypted; open it in a browser to decrypt.\n');
+      return;
+    }
+    res.type('text/plain').send(clip.text);
+    return;
+  }
   res.json(clip);
+});
+
+// Convenience plain-text CLI endpoint for standard (non-E2EE) text drops.
+app.get('/api/raw/:code', checkLookupLockout, retrieveLimiter, (req: Request, res: Response) => {
+  const code = normalizeCode(req.params.code);
+  if (!code) {
+    res.status(400).type('text/plain').send('Invalid code. Use 6 or 8 digits.\n');
+    return;
+  }
+
+  const clip = vault.retrieveClip(code);
+  if (!clip) {
+    recordLookupFailure(req);
+    res.status(404).type('text/plain').send('Drop not found or expired.\n');
+    return;
+  }
+
+  recordLookupSuccess(req);
+  if (clip.e2eeMode !== 'none') {
+    res.status(400).type('text/plain').send('Drop is end-to-end encrypted. Open in a browser with its key/passphrase.\n');
+    return;
+  }
+  if (!clip.hasText) {
+    res.status(400).type('text/plain').send('Drop contains file attachments only. Open in a browser to download.\n');
+    return;
+  }
+  res.type('text/plain').send(clip.text);
 });
 
 app.post('/api/clips/download', checkLookupLockout, retrieveLimiter, (req: Request, res: Response) => {
@@ -434,6 +536,124 @@ app.post('/api/clips/status', statusLimiter, (req: Request, res: Response) => {
   res.json({ activeCodes });
 });
 
+// Live sync room REST endpoints (ciphertext relay & room lifecycle).
+app.post('/api/rooms', createLimiter, requireAccessToken, (req: Request, res: Response) => {
+  try {
+    const body = (req.body || {}) as { ttlSeconds?: unknown; codeLength?: unknown };
+    const created = roomManager.createRoom({
+      ttlSeconds: Number(body.ttlSeconds),
+      codeLength: normalizeCodeLength(body.codeLength, 6),
+    });
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(503).json({
+      error: err instanceof Error ? err.message : 'Unable to create live sync room.',
+    });
+  }
+});
+
+app.post('/api/rooms/check', checkLookupLockout, retrieveLimiter, (req: Request, res: Response) => {
+  const code = normalizeCode((req.body as { code?: unknown } | undefined)?.code);
+  if (!code) {
+    res.status(400).json({ error: 'Enter a valid 6- or 8-digit room code.' });
+    return;
+  }
+  const summary = roomManager.getRoomSummary(code);
+  if (!summary) {
+    recordLookupFailure(req);
+    res.status(404).json({ error: 'No active room found for that code.' });
+    return;
+  }
+  recordLookupSuccess(req);
+  res.json(summary);
+});
+
+app.post(
+  '/api/rooms/:code/files',
+  createLimiter,
+  (req: Request, res: Response, next: NextFunction) => {
+    roomFileUpload.single('file')(req, res, (err: unknown) => {
+      if (err) {
+        const errCode = (err as { code?: string })?.code;
+        if (errCode === 'LIMIT_FILE_SIZE') {
+          const mb = Math.round(MAX_ROOM_FILE_BYTES / (1024 * 1024));
+          res.status(413).json({ error: `Room files must be ${mb} MB or smaller.` });
+          return;
+        }
+        res.status(400).json({ error: 'Unable to process encrypted room file.' });
+        return;
+      }
+      next();
+    });
+  },
+  (req: Request, res: Response) => {
+    const code = normalizeCode(req.params.code);
+    if (!code) {
+      res.status(400).json({ error: 'Invalid room code.' });
+      return;
+    }
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'No encrypted file attached.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      id?: string;
+      fileName?: string;
+      mimeType?: string;
+      senderLabel?: string;
+    };
+    try {
+      const item = roomManager.addEncryptedFile({
+        code,
+        id: typeof body.id === 'string' ? body.id : undefined,
+        fileName: body.fileName || file.originalname,
+        mimeType: body.mimeType || 'application/octet-stream',
+        senderLabel: body.senderLabel,
+        encryptedBuffer: file.buffer,
+      });
+      res.status(201).json({ item });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to store room file.',
+      });
+    }
+  },
+);
+
+app.post('/api/rooms/:code/files/:itemId', retrieveLimiter, (req: Request, res: Response) => {
+  const code = normalizeCode(req.params.code);
+  const itemId = typeof req.params.itemId === 'string' ? req.params.itemId.trim() : '';
+  if (!code || !/^[A-Za-z0-9_-]{8,64}$/.test(itemId)) {
+    res.status(400).json({ error: 'Invalid room file request.' });
+    return;
+  }
+  const found = roomManager.getEncryptedFile(code, itemId);
+  if (!found) {
+    res.status(404).json({ error: 'Room file not found or expired.' });
+    return;
+  }
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Length', String(found.buffer.length));
+  res.setHeader('X-Original-Mime', found.mimeType);
+  res.status(200).send(found.buffer);
+});
+
+app.delete('/api/rooms/:code', (req: Request, res: Response) => {
+  const code = normalizeCode(req.params.code);
+  const ownerToken = String(req.headers['x-room-owner-token'] || '').trim();
+  if (!code || !ownerToken) {
+    res.status(400).json({ error: 'Missing room code or owner token.' });
+    return;
+  }
+  const closed = roomManager.closeRoom(code, ownerToken);
+  if (!closed) {
+    res.status(404).json({ error: 'Room not found or already closed.' });
+    return;
+  }
+  res.json({ closed: true });
+});
+
 // JSON error fallback for API routes.
 app.use('/api', (_req: Request, res: Response) => {
   res.status(404).json({ error: 'Endpoint not found.' });
@@ -488,6 +708,11 @@ async function startServer(): Promise<void> {
     });
   }
 
+  // Attach dedicated WebSocket upgrade handler for /api/ws/room without colliding with Vite HMR.
+  httpServer.on('upgrade', (req, socket, head) => {
+    roomManager.handleUpgrade(req, socket, head);
+  });
+
   // Protect against slowloris and stalled upload connections.
   httpServer.requestTimeout = 30_000;
   httpServer.headersTimeout = 35_000;
@@ -499,6 +724,7 @@ async function startServer(): Promise<void> {
   });
 
   const shutdown = () => {
+    roomManager.stop();
     vault.stop();
     httpServer.close(() => process.exit(0));
   };

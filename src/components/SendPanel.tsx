@@ -62,6 +62,7 @@ export function SendPanel({
   const [codeLength, setCodeLength] = useState<CodeLength>(config.defaultCodeLength || 6);
   const [encryptionMode, setEncryptionMode] = useState<EncryptionMode>('none');
   const [passphrase, setPassphrase] = useState('');
+  const [accessToken, setAccessToken] = useState('');
   const [showPassphrase, setShowPassphrase] = useState(false);
   const [burnAfterRead, setBurnAfterRead] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -227,8 +228,14 @@ export function SendPanel({
         formData.append('files', file);
       }
 
+      const headers: Record<string, string> = {};
+      if (config.requiresAccessToken && accessToken.trim()) {
+        headers.Authorization = `Bearer ${accessToken.trim()}`;
+      }
+
       const response = await fetch('/api/clips', {
         method: 'POST',
+        headers,
         body: formData,
       });
 
@@ -574,6 +581,22 @@ export function SendPanel({
             </span>
           </label>
         </div>
+
+        {config.requiresAccessToken && (
+          <div>
+            <label htmlFor="send-access-token" className="block text-xs font-medium text-[#556171] dark:text-[#94A3B8] mb-1.5">
+              Server access token
+            </label>
+            <input
+              id="send-access-token"
+              type="password"
+              value={accessToken}
+              onChange={(e) => setAccessToken(e.target.value)}
+              placeholder="Required for uploads on this private server"
+              className="w-full rounded-lg bg-[#F7F8FA] dark:bg-[#0F141F] border border-[#DCE2EA] dark:border-[#2E3B52] px-3.5 py-2 text-sm text-[#111827] dark:text-[#F1F5F9] focus:bg-white dark:focus:bg-[#161E2E] focus:border-[#1D4ED8] dark:focus:border-[#3B82F6]"
+            />
+          </div>
+        )}
 
         {error && (
           <div

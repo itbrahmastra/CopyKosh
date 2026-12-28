@@ -1,5 +1,10 @@
 import { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
+import type { ServerConfig } from '../types';
+
+interface SelfHostSectionProps {
+  config: ServerConfig;
+}
 
 const LOCAL_CMD = 'CLIPBOARD_MASTER_KEY=$(openssl rand -hex 32) docker compose up -d --build';
 const TUNNEL_CMD =
@@ -12,14 +17,14 @@ const ENV_VARS = [
     purpose: '32-byte hex key or passphrase for AES-256-GCM encryption at rest',
   },
   {
+    name: 'ACCESS_TOKEN',
+    defaultVal: 'Empty (open)',
+    purpose: 'Optional Bearer token required to upload drops or create live rooms',
+  },
+  {
     name: 'STORAGE_MODE',
     defaultVal: 'disk',
     purpose: 'Set to memory for pure RAM storage with zero filesystem writes',
-  },
-  {
-    name: 'CLIPBOARD_DATA_DIR',
-    defaultVal: '/data/vault',
-    purpose: 'Directory holding encrypted .enc blobs (mounted as tmpfs in Compose)',
   },
   {
     name: 'DEFAULT_TTL_SECONDS',
@@ -58,17 +63,41 @@ const ENV_VARS = [
   },
 ];
 
-export function SelfHostSection() {
-  const [mode, setMode] = useState<'local' | 'tunnel'>('local');
-  const [copied, setCopied] = useState(false);
+export function SelfHostSection({ config }: SelfHostSectionProps) {
+  const [mode, setMode] = useState<'cli' | 'local' | 'tunnel'>('cli');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const activeCmd = mode === 'tunnel' ? TUNNEL_CMD : LOCAL_CMD;
+  const origin = config.publicUrl || (typeof window !== 'undefined' ? window.location.origin : 'https://clip.example.com');
+  const authHeader = config.requiresAccessToken ? ' -H "Authorization: Bearer $COPYKOSH_TOKEN"' : '';
 
-  const handleCopy = async () => {
+  const cliSnippets = [
+    {
+      id: 'cli-text',
+      label: 'Pipe text from terminal',
+      cmd: `echo "hello from server" | curl -s${authHeader} -F "text=<-" -F "ttlSeconds=120" "${origin}/api/clips?format=text"`,
+    },
+    {
+      id: 'cli-file',
+      label: 'Upload a file (single-use)',
+      cmd: `curl -s${authHeader} -F "files=@debug.log" -F "burnAfterRead=true" "${origin}/api/clips?format=text"`,
+    },
+    {
+      id: 'cli-pull',
+      label: 'Retrieve plain text by code',
+      cmd: `curl -s "${origin}/api/raw/482917"`,
+    },
+    {
+      id: 'cli-funcs',
+      label: 'Shell helpers (~/.bashrc or ~/.zshrc)',
+      cmd: `ckpush() { curl -s${authHeader} -F "text=<-" "${origin}/api/clips?format=text"; }\nckpull() { curl -s "${origin}/api/raw/$1"; }`,
+    },
+  ];
+
+  const handleCopy = async (text: string, id: string) => {
     try {
-      await navigator.clipboard.writeText(activeCmd);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(id);
+      window.setTimeout(() => setCopiedKey((cur) => (cur === id ? null : cur)), 1800);
     } catch {
       // Clipboard API may be unavailable in restricted contexts.
     }
@@ -79,59 +108,78 @@ export function SelfHostSection() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="max-w-2xl">
           <h2 className="text-2xl font-semibold tracking-tight text-[#111827] dark:text-[#F1F5F9] text-balance">
-            Self-host in a Docker pod
+            CLI access &amp; Docker self-hosting
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-[#556171] dark:text-[#94A3B8]">
-            Runs read-only with a memory-backed tmpfs mount, dropped capabilities, and an optional
-            Cloudflare Tunnel sidecar so you never need to open inbound firewall ports.
+            Push logs and snippets straight from any terminal with <code className="font-mono text-xs">curl</code>, or run Copy Kosh read-only in a Docker pod with an optional Cloudflare Tunnel sidecar.
           </p>
         </div>
 
         <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#ECEFF3] dark:bg-[#131926] border border-[#E2E6EC] dark:border-[#242E42] shrink-0 self-start sm:self-auto">
-          <button
-            type="button"
-            onClick={() => {
-              setMode('local');
-              setCopied(false);
-            }}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              mode === 'local'
-                ? 'bg-white dark:bg-[#1E293B] text-[#111827] dark:text-[#F1F5F9] shadow-xs'
-                : 'text-[#556171] dark:text-[#94A3B8] hover:text-[#111827] dark:hover:text-[#F1F5F9]'
-            }`}
-          >
-            Standard pod
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMode('tunnel');
-              setCopied(false);
-            }}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              mode === 'tunnel'
-                ? 'bg-white dark:bg-[#1E293B] text-[#111827] dark:text-[#F1F5F9] shadow-xs'
-                : 'text-[#556171] dark:text-[#94A3B8] hover:text-[#111827] dark:hover:text-[#F1F5F9]'
-            }`}
-          >
-            With Cloudflare Tunnel
-          </button>
+          {(
+            [
+              ['cli', 'CLI / curl'],
+              ['local', 'Standard pod'],
+              ['tunnel', 'Cloudflare Tunnel'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                setMode(id);
+                setCopiedKey(null);
+              }}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                mode === id
+                  ? 'bg-white dark:bg-[#1E293B] text-[#111827] dark:text-[#F1F5F9] shadow-xs'
+                  : 'text-[#556171] dark:text-[#94A3B8] hover:text-[#111827] dark:hover:text-[#F1F5F9]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 
-      <div className="mt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#111827] dark:bg-[#090D14] dark:border dark:border-[#242E42] text-[#F3F4F6] rounded-xl px-4 py-3.5">
-        <code className="font-mono text-xs sm:text-[13px] overflow-x-auto whitespace-nowrap">
-          {activeCmd}
-        </code>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/10 hover:bg-white/20 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-          <span>{copied ? 'Copied' : 'Copy command'}</span>
-        </button>
-      </div>
+      {mode === 'cli' ? (
+        <div className="mt-6 space-y-4">
+          {cliSnippets.map((snippet) => (
+            <div key={snippet.id} className="space-y-1.5">
+              <span className="text-xs font-medium text-[#556171] dark:text-[#94A3B8]">
+                {snippet.label}
+              </span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#111827] dark:bg-[#090D14] dark:border dark:border-[#242E42] text-[#F3F4F6] rounded-xl px-4 py-3">
+                <pre className="font-mono text-xs sm:text-[13px] overflow-x-auto whitespace-pre">
+                  {snippet.cmd}
+                </pre>
+                <button
+                  type="button"
+                  onClick={() => handleCopy(snippet.cmd, snippet.id)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/10 hover:bg-white/20 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center"
+                >
+                  {copiedKey === snippet.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedKey === snippet.id ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="mt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#111827] dark:bg-[#090D14] dark:border dark:border-[#242E42] text-[#F3F4F6] rounded-xl px-4 py-3.5">
+          <code className="font-mono text-xs sm:text-[13px] overflow-x-auto whitespace-nowrap">
+            {mode === 'tunnel' ? TUNNEL_CMD : LOCAL_CMD}
+          </code>
+          <button
+            type="button"
+            onClick={() => handleCopy(mode === 'tunnel' ? TUNNEL_CMD : LOCAL_CMD, 'docker-cmd')}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/10 hover:bg-white/20 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {copiedKey === 'docker-cmd' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copiedKey === 'docker-cmd' ? 'Copied' : 'Copy command'}</span>
+          </button>
+        </div>
+      )}
 
       <div className="mt-8 bg-white dark:bg-[#131926] border border-[#E2E6EC] dark:border-[#242E42] rounded-xl overflow-hidden">
         <div className="overflow-x-auto">

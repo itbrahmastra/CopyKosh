@@ -1,17 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowRight, Moon, Sun } from 'lucide-react';
+import { LiveRoomPanel } from './components/LiveRoomPanel';
 import { RetrievePanel } from './components/RetrievePanel';
 import { SelfHostSection } from './components/SelfHostSection';
 import { SendPanel } from './components/SendPanel';
 import { parseJsonResponse, type CodeLength, type CreatedClip, type ServerConfig } from './types';
 
-type ActiveTab = 'send' | 'retrieve';
+type ActiveTab = 'send' | 'retrieve' | 'room';
 type ThemeMode = 'light' | 'dark';
 
 const DEFAULT_CONFIG: ServerConfig = {
   minTtl: 60,
   maxTtl: 300,
   defaultTtl: 300,
+  minRoomTtl: 300,
+  maxRoomTtl: 1800,
+  defaultRoomTtl: 900,
+  maxRoomFileMb: 5,
   maxFileSizeMb: 10,
   maxVaultMb: 128,
   maxFiles: 5,
@@ -19,6 +24,7 @@ const DEFAULT_CONFIG: ServerConfig = {
   storageMode: 'disk',
   defaultCodeLength: 6,
   publicUrl: null,
+  requiresAccessToken: false,
 };
 
 function getInitialTheme(): ThemeMode {
@@ -35,6 +41,8 @@ export default function App() {
   const [activeClips, setActiveClips] = useState<CreatedClip[]>([]);
   const [pendingUrlCode, setPendingUrlCode] = useState<string | null>(null);
   const [pendingLinkKey, setPendingLinkKey] = useState<string | null>(null);
+  const [pendingRoomCode, setPendingRoomCode] = useState<string | null>(null);
+  const [pendingRoomKey, setPendingRoomKey] = useState<string | null>(null);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -50,23 +58,38 @@ export default function App() {
     }
   }, [theme]);
 
-  // Detect ?code=XXXXXX (6 or 8 digits) and optional #k=<key> fragment when opened via QR scan,
-  // then immediately strip them from the address bar.
+  // Detect ?code=...#k=... (one-off drops) or ?room=...#rk=... (paired live sync rooms),
+  // then strip sensitive query/fragment values from the address bar immediately.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const rawCode = params.get('code');
+    const rawRoom = params.get('room');
     const cleanedCode = rawCode ? rawCode.replace(/\s+/g, '') : '';
+    const cleanedRoom = rawRoom ? rawRoom.replace(/\s+/g, '') : '';
 
     let extractedKey: string | null = null;
+    let extractedRoomKey: string | null = null;
     if (window.location.hash && window.location.hash.length > 1) {
       const hashParams = new URLSearchParams(window.location.hash.slice(1));
       const keyVal = hashParams.get('k');
       if (keyVal && /^[A-Za-z0-9_-]{40,64}$/.test(keyVal.trim())) {
         extractedKey = keyVal.trim();
       }
+      const roomKeyVal = hashParams.get('rk');
+      if (roomKeyVal && /^[A-Za-z0-9_-]{40,64}$/.test(roomKeyVal.trim())) {
+        extractedRoomKey = roomKeyVal.trim();
+      }
     }
 
-    if (/^(?:\d{6}|\d{8})$/.test(cleanedCode)) {
+    if (/^(?:\d{6}|\d{8})$/.test(cleanedRoom)) {
+      setPendingRoomCode(cleanedRoom);
+      setPendingRoomKey(extractedRoomKey);
+      setTab('room');
+      params.delete('room');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`;
+      window.history.replaceState({}, '', nextUrl);
+    } else if (/^(?:\d{6}|\d{8})$/.test(cleanedCode)) {
       setPendingUrlCode(cleanedCode);
       setPendingLinkKey(extractedKey);
       setTab('retrieve');
@@ -74,7 +97,7 @@ export default function App() {
       const nextSearch = params.toString();
       const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`;
       window.history.replaceState({}, '', nextUrl);
-    } else if (extractedKey) {
+    } else if (extractedKey || extractedRoomKey) {
       window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
     }
   }, []);
@@ -90,6 +113,10 @@ export default function App() {
             minTtl: Number(data.minTtl) || 60,
             maxTtl: Number(data.maxTtl) || 300,
             defaultTtl: Number(data.defaultTtl) || 300,
+            minRoomTtl: Number(data.minRoomTtl) || 300,
+            maxRoomTtl: Number(data.maxRoomTtl) || 1800,
+            defaultRoomTtl: Number(data.defaultRoomTtl) || 900,
+            maxRoomFileMb: Number(data.maxRoomFileMb) || 5,
             maxFileSizeMb: Number(data.maxFileSizeMb) || 10,
             maxVaultMb: Number(data.maxVaultMb) || 128,
             maxFiles: Number(data.maxFiles) || 5,
@@ -97,6 +124,7 @@ export default function App() {
             storageMode: data.storageMode === 'memory' ? 'memory' : 'disk',
             defaultCodeLength: (Number(data.defaultCodeLength) === 8 ? 8 : 6) as CodeLength,
             publicUrl: typeof data.publicUrl === 'string' ? data.publicUrl : null,
+            requiresAccessToken: Boolean(data.requiresAccessToken),
           });
         }
       })
@@ -111,6 +139,11 @@ export default function App() {
   const handleInitialCodeConsumed = useCallback(() => {
     setPendingUrlCode(null);
     setPendingLinkKey(null);
+  }, []);
+
+  const handleInitialRoomConsumed = useCallback(() => {
+    setPendingRoomCode(null);
+    setPendingRoomKey(null);
   }, []);
 
   const handleClipCreated = useCallback((clip: CreatedClip) => {
@@ -223,11 +256,25 @@ export default function App() {
             >
               Retrieve
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('room');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`hover:text-[#111827] dark:hover:text-[#F1F5F9] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tab === 'room'
+                  ? 'text-[#111827] dark:text-[#F1F5F9] underline underline-offset-8 decoration-[#1D4ED8] dark:decoration-[#3B82F6] decoration-2'
+                  : ''
+              }`}
+            >
+              Live Room
+            </button>
             <a
               href="#self-host"
               className="hover:text-[#111827] dark:hover:text-[#F1F5F9] transition-colors whitespace-nowrap shrink-0"
             >
-              Self-Host
+              CLI &amp; Docker
             </a>
           </nav>
 
@@ -263,8 +310,8 @@ export default function App() {
             Remote clipboard, encrypted &amp; temporary
           </h1>
           <p className="mt-3 text-base leading-relaxed text-[#556171] dark:text-[#94A3B8]">
-            Paste text, screenshots, or upload files to receive a unique 6- or 8-digit code and QR
-            code. Supports zero-knowledge browser encryption and automatic 60s–300s deletion.
+            Send one-off text and files with a 6- or 8-digit code, pair devices in a live encrypted
+            sync room, or pipe directly from your terminal with <code className="font-mono text-sm">curl</code>.
           </p>
         </section>
 
@@ -272,42 +319,57 @@ export default function App() {
         <section className="pb-14 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_280px] gap-6 items-stretch">
           <div className="bg-white dark:bg-[#131926] border border-[#E2E6EC] dark:border-[#242E42] rounded-2xl overflow-hidden flex flex-col">
             {/* Segmented mode control */}
-            <div className="px-6 pt-5 pb-4 border-b border-[#ECEFF3] dark:border-[#1E2738] flex items-center justify-between gap-4">
+            <div className="px-5 sm:px-6 pt-5 pb-4 border-b border-[#ECEFF3] dark:border-[#1E2738] flex items-center justify-between gap-4 overflow-x-auto">
               <div
                 role="tablist"
                 aria-label="Clipboard mode"
-                className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#F0F2F5] dark:bg-[#0F141F]"
+                className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#F0F2F5] dark:bg-[#0F141F] shrink-0"
               >
                 <button
                   role="tab"
                   type="button"
                   aria-selected={tab === 'send'}
                   onClick={() => setTab('send')}
-                  className={`px-4 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     tab === 'send'
                       ? 'bg-white dark:bg-[#1E293B] text-[#111827] dark:text-[#F1F5F9] shadow-xs'
                       : 'text-[#556171] dark:text-[#94A3B8] hover:text-[#111827] dark:hover:text-[#F1F5F9]'
                   }`}
                 >
-                  Send to clipboard
+                  Send
                 </button>
                 <button
                   role="tab"
                   type="button"
                   aria-selected={tab === 'retrieve'}
                   onClick={() => setTab('retrieve')}
-                  className={`px-4 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     tab === 'retrieve'
                       ? 'bg-white dark:bg-[#1E293B] text-[#111827] dark:text-[#F1F5F9] shadow-xs'
                       : 'text-[#556171] dark:text-[#94A3B8] hover:text-[#111827] dark:hover:text-[#F1F5F9]'
                   }`}
                 >
-                  Retrieve with code
+                  Retrieve
+                </button>
+                <button
+                  role="tab"
+                  type="button"
+                  aria-selected={tab === 'room'}
+                  onClick={() => setTab('room')}
+                  className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    tab === 'room'
+                      ? 'bg-white dark:bg-[#1E293B] text-[#111827] dark:text-[#F1F5F9] shadow-xs'
+                      : 'text-[#556171] dark:text-[#94A3B8] hover:text-[#111827] dark:hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  Live room
                 </button>
               </div>
 
-              <span className="hidden sm:inline text-xs font-mono tabular-nums text-[#6B7280] dark:text-[#8290A5] whitespace-nowrap">
-                {config.minTtl}s–{config.maxTtl}s TTL
+              <span className="hidden sm:inline text-xs font-mono tabular-nums text-[#6B7280] dark:text-[#8290A5] whitespace-nowrap shrink-0">
+                {tab === 'room'
+                  ? `${Math.round(config.minRoomTtl / 60)}m–${Math.round(config.maxRoomTtl / 60)}m E2EE`
+                  : `${config.minTtl}s–${config.maxTtl}s TTL`}
               </span>
             </div>
 
@@ -319,13 +381,20 @@ export default function App() {
                   onClipCreated={handleClipCreated}
                   onClipRemoved={handleClipRemoved}
                 />
-              ) : (
+              ) : tab === 'retrieve' ? (
                 <RetrievePanel
                   defaultCodeLength={config.defaultCodeLength}
                   initialCode={pendingUrlCode}
                   initialLinkKey={pendingLinkKey}
                   onInitialCodeConsumed={handleInitialCodeConsumed}
                   onClipWiped={handleClipRemoved}
+                />
+              ) : (
+                <LiveRoomPanel
+                  config={config}
+                  initialRoomCode={pendingRoomCode}
+                  initialRoomKey={pendingRoomKey}
+                  onInitialRoomConsumed={handleInitialRoomConsumed}
                 />
               )}
             </div>
@@ -341,11 +410,11 @@ export default function App() {
                 <dl className="mt-4 space-y-4 text-xs leading-relaxed">
                   <div>
                     <dt className="font-medium text-[#111827] dark:text-[#F1F5F9]">
-                      01. Zero-knowledge option
+                      01. Zero-knowledge rooms
                     </dt>
                     <dd className="mt-0.5 text-[#556171] dark:text-[#94A3B8]">
-                      Use Passphrase (PBKDF2) or Link key (URL #fragment) mode to encrypt in your
-                      browser before upload.
+                      Paired live rooms and E2EE drops encrypt in the browser before upload so the
+                      server only relays ciphertext.
                     </dd>
                   </div>
                   <div className="border-t border-[#ECEFF3] dark:border-[#1E2738] pt-3.5">
@@ -362,8 +431,8 @@ export default function App() {
                       03. Automatic zero-wipe
                     </dt>
                     <dd className="mt-0.5 text-[#556171] dark:text-[#94A3B8]">
-                      Expired blobs are swept every 5 seconds and cleared from memory or overwritten
-                      with zeros before unlink.
+                      Expired blobs and closed rooms are swept every 5 seconds and cleared with
+                      zeros from memory or disk.
                     </dd>
                   </div>
                 </dl>
@@ -390,13 +459,13 @@ export default function App() {
                 </span>
               </div>
               <div className="pt-2">
-                {tab === 'send' ? (
+                {tab !== 'room' ? (
                   <button
                     type="button"
-                    onClick={() => setTab('retrieve')}
+                    onClick={() => setTab('room')}
                     className="w-full inline-flex items-center justify-between px-3.5 py-2.5 rounded-lg bg-[#F7F8FA] dark:bg-[#0F141F] hover:bg-[#ECEFF3] dark:hover:bg-[#1A2232] text-xs font-medium text-[#111827] dark:text-[#F1F5F9] transition-colors cursor-pointer"
                   >
-                    <span>Have a lookup code?</span>
+                    <span>Pair devices in a live room</span>
                     <ArrowRight className="w-3.5 h-3.5 text-[#556171] dark:text-[#94A3B8]" />
                   </button>
                 ) : (
@@ -405,7 +474,7 @@ export default function App() {
                     onClick={() => setTab('send')}
                     className="w-full inline-flex items-center justify-between px-3.5 py-2.5 rounded-lg bg-[#F7F8FA] dark:bg-[#0F141F] hover:bg-[#ECEFF3] dark:hover:bg-[#1A2232] text-xs font-medium text-[#111827] dark:text-[#F1F5F9] transition-colors cursor-pointer"
                   >
-                    <span>Send text or files instead</span>
+                    <span>Send a one-off drop instead</span>
                     <ArrowRight className="w-3.5 h-3.5 text-[#556171] dark:text-[#94A3B8]" />
                   </button>
                 )}
@@ -414,13 +483,13 @@ export default function App() {
           </aside>
         </section>
 
-        <SelfHostSection />
+        <SelfHostSection config={config} />
       </main>
 
       <footer className="border-t border-[#E2E6EC] dark:border-[#242E42] py-6">
         <div className="max-w-5xl mx-auto px-5 sm:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#6B7280] dark:text-[#8290A5]">
           <span>Copy Kosh · Encrypted temporary clipboard</span>
-          <span>AES-256-GCM · Self-hostable with Docker</span>
+          <span>AES-256-GCM · Live rooms · CLI &amp; Docker</span>
         </div>
       </footer>
     </div>
