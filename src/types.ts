@@ -1,3 +1,7 @@
+import type { EncryptionMode } from './crypto';
+
+export type CodeLength = 6 | 8;
+
 export interface ClipFileSummary {
   id: string;
   name: string;
@@ -9,10 +13,13 @@ export interface ClipFileSummary {
 export interface CreatedClip {
   code: string;
   formattedCode: string;
+  codeLength: CodeLength;
   createdAt: number;
   expiresAt: number;
   ttlSeconds: number;
   burnAfterRead: boolean;
+  e2eeMode: EncryptionMode;
+  linkKey?: string | null;
   deleteToken: string;
   hasText: boolean;
   textByteLength: number;
@@ -22,12 +29,15 @@ export interface CreatedClip {
 export interface RetrievedClip {
   code: string;
   formattedCode: string;
+  codeLength: CodeLength;
   createdAt: number;
   expiresAt: number;
   remainingSeconds: number;
   ttlSeconds: number;
   burnAfterRead: boolean;
   burned: boolean;
+  e2eeMode: EncryptionMode;
+  e2eeSalt: string | null;
   hasText: boolean;
   text: string;
   downloadToken: string | null;
@@ -39,8 +49,12 @@ export interface ServerConfig {
   maxTtl: number;
   defaultTtl: number;
   maxFileSizeMb: number;
+  maxVaultMb: number;
   maxFiles: number;
   maxTextLength: number;
+  storageMode: 'disk' | 'memory';
+  defaultCodeLength: CodeLength;
+  publicUrl: string | null;
 }
 
 export function formatBytes(bytes: number): string {
@@ -58,9 +72,10 @@ export function formatCountdown(totalSeconds: number): string {
 }
 
 export function formatCode(digits: string): string {
-  const clean = digits.replace(/\D/g, '').slice(0, 6);
+  const clean = digits.replace(/\D/g, '').slice(0, 8);
+  if (clean.length === 8) return `${clean.slice(0, 4)} ${clean.slice(4)}`;
   if (clean.length <= 3) return clean;
-  return `${clean.slice(0, 3)} ${clean.slice(3)}`;
+  return `${clean.slice(0, 3)} ${clean.slice(3, 6)}`;
 }
 
 export function shortFileLabel(mimeType: string, name: string): string {
@@ -70,4 +85,47 @@ export function shortFileLabel(mimeType: string, name: string): string {
     return mimeType.split('/')[1].split(';')[0].slice(0, 6).toUpperCase();
   }
   return 'FILE';
+}
+
+export async function parseJsonResponse<T = Record<string, unknown>>(
+  response: Response,
+  fallbackError: string,
+): Promise<{ ok: boolean; status: number; data: T | null; error: string | null }> {
+  const rawText = await response.text();
+  if (!rawText) {
+    return {
+      ok: response.ok,
+      status: response.status,
+      data: null,
+      error: response.ok ? null : `${fallbackError} (HTTP ${response.status})`,
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(rawText) as T & { error?: unknown };
+    const errMsg =
+      !response.ok && parsed && typeof parsed === 'object' && typeof parsed.error === 'string'
+        ? parsed.error
+        : !response.ok
+          ? `${fallbackError} (HTTP ${response.status})`
+          : null;
+    return {
+      ok: response.ok,
+      status: response.status,
+      data: parsed,
+      error: errMsg,
+    };
+  } catch {
+    return {
+      ok: false,
+      status: response.status,
+      data: null,
+      error:
+        response.status === 413
+          ? 'The upload exceeded the server or proxy size limit.'
+          : response.ok
+            ? 'Received an unexpected non-JSON response from the server.'
+            : `${fallbackError} (HTTP ${response.status})`,
+    };
+  }
 }

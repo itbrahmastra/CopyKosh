@@ -13,13 +13,41 @@ services:
       # Generate a 32-byte hex key with: openssl rand -hex 32
       # If left empty, Copy Kosh creates a random in-memory key on each boot.
       CLIPBOARD_MASTER_KEY: "${CLIPBOARD_MASTER_KEY:-}"
+      # Use "disk" (with tmpfs below) or "memory" (zero filesystem writes).
+      STORAGE_MODE: "${STORAGE_MODE:-disk}"
       CLIPBOARD_DATA_DIR: /data/vault
       DEFAULT_TTL_SECONDS: "${DEFAULT_TTL_SECONDS:-300}"
+      DEFAULT_CODE_LENGTH: "${DEFAULT_CODE_LENGTH:-6}"
       MAX_FILE_SIZE_MB: "${MAX_FILE_SIZE_MB:-10}"
+      MAX_VAULT_MB: "${MAX_VAULT_MB:-128}"
+      # Public HTTPS origin encoded into QR codes and share links (e.g. https://clip.example.com).
+      PUBLIC_URL: "${PUBLIC_URL:-}"
+      # Set to true only when traffic arrives exclusively through Cloudflare Tunnel / proxy.
+      TRUST_CLOUDFLARE_HEADERS: "${TRUST_CLOUDFLARE_HEADERS:-false}"
     # Memory-backed tmpfs ensures encrypted temp blobs never hit persistent disk.
     tmpfs:
       - /data/vault:size=256M,mode=0700,uid=1000,gid=1000
       - /tmp:size=64M,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+
+  # Optional Cloudflare Tunnel sidecar.
+  # Start with: docker compose --profile tunnel up -d --build
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: copykosh-cloudflared
+    profiles:
+      - tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:-}"
+    depends_on:
+      copykosh:
+        condition: service_healthy
     security_opt:
       - no-new-privileges:true
     cap_drop:

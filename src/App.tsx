@@ -3,7 +3,7 @@ import { ArrowRight, Moon, Sun } from 'lucide-react';
 import { RetrievePanel } from './components/RetrievePanel';
 import { SelfHostSection } from './components/SelfHostSection';
 import { SendPanel } from './components/SendPanel';
-import type { CreatedClip, ServerConfig } from './types';
+import { parseJsonResponse, type CodeLength, type CreatedClip, type ServerConfig } from './types';
 
 type ActiveTab = 'send' | 'retrieve';
 type ThemeMode = 'light' | 'dark';
@@ -13,8 +13,12 @@ const DEFAULT_CONFIG: ServerConfig = {
   maxTtl: 300,
   defaultTtl: 300,
   maxFileSizeMb: 10,
+  maxVaultMb: 128,
   maxFiles: 5,
   maxTextLength: 500_000,
+  storageMode: 'disk',
+  defaultCodeLength: 6,
+  publicUrl: null,
 };
 
 function getInitialTheme(): ThemeMode {
@@ -28,8 +32,9 @@ export default function App() {
   const [tab, setTab] = useState<ActiveTab>('send');
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [config, setConfig] = useState<ServerConfig>(DEFAULT_CONFIG);
-  const [createdClip, setCreatedClip] = useState<CreatedClip | null>(null);
+  const [activeClips, setActiveClips] = useState<CreatedClip[]>([]);
   const [pendingUrlCode, setPendingUrlCode] = useState<string | null>(null);
+  const [pendingLinkKey, setPendingLinkKey] = useState<string | null>(null);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -45,33 +50,53 @@ export default function App() {
     }
   }, [theme]);
 
-  // Detect ?code=XXXXXX when opened via QR code scan and remove it from the address bar.
+  // Detect ?code=XXXXXX (6 or 8 digits) and optional #k=<key> fragment when opened via QR scan,
+  // then immediately strip them from the address bar.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const rawCode = params.get('code');
-    if (rawCode && /^\d{6}$/.test(rawCode.replace(/\s+/g, ''))) {
-      setPendingUrlCode(rawCode.replace(/\s+/g, ''));
+    const cleanedCode = rawCode ? rawCode.replace(/\s+/g, '') : '';
+
+    let extractedKey: string | null = null;
+    if (window.location.hash && window.location.hash.length > 1) {
+      const hashParams = new URLSearchParams(window.location.hash.slice(1));
+      const keyVal = hashParams.get('k');
+      if (keyVal && /^[A-Za-z0-9_-]{40,64}$/.test(keyVal.trim())) {
+        extractedKey = keyVal.trim();
+      }
+    }
+
+    if (/^(?:\d{6}|\d{8})$/.test(cleanedCode)) {
+      setPendingUrlCode(cleanedCode);
+      setPendingLinkKey(extractedKey);
       setTab('retrieve');
       params.delete('code');
       const nextSearch = params.toString();
-      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`;
       window.history.replaceState({}, '', nextUrl);
+    } else if (extractedKey) {
+      window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
     }
   }, []);
 
   useEffect(() => {
     let active = true;
     fetch('/api/health')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (active && data && data.ok) {
+      .then((res) => parseJsonResponse<Partial<ServerConfig> & { ok?: boolean }>(res, 'Health check failed'))
+      .then((parsed) => {
+        const data = parsed.data;
+        if (active && parsed.ok && data && data.ok) {
           setConfig({
             minTtl: Number(data.minTtl) || 60,
             maxTtl: Number(data.maxTtl) || 300,
             defaultTtl: Number(data.defaultTtl) || 300,
             maxFileSizeMb: Number(data.maxFileSizeMb) || 10,
+            maxVaultMb: Number(data.maxVaultMb) || 128,
             maxFiles: Number(data.maxFiles) || 5,
             maxTextLength: Number(data.maxTextLength) || 500_000,
+            storageMode: data.storageMode === 'memory' ? 'memory' : 'disk',
+            defaultCodeLength: (Number(data.defaultCodeLength) === 8 ? 8 : 6) as CodeLength,
+            publicUrl: typeof data.publicUrl === 'string' ? data.publicUrl : null,
           });
         }
       })
@@ -85,12 +110,68 @@ export default function App() {
 
   const handleInitialCodeConsumed = useCallback(() => {
     setPendingUrlCode(null);
+    setPendingLinkKey(null);
   }, []);
 
+  const handleClipCreated = useCallback((clip: CreatedClip) => {
+    setActiveClips((prev) => [clip, ...prev.filter((item) => item.code !== clip.code)]);
+  }, []);
+
+  const handleClipRemoved = useCallback((code: string) => {
+    setActiveClips((prev) => prev.filter((item) => item.code !== code));
+  }, []);
+
+  // Immediately prune expired drops locally every second.
+  useEffect(() => {
+    if (activeClips.length === 0) return;
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      setActiveClips((prev) => {
+        const remaining = prev.filter((item) => item.expiresAt > now);
+        return remaining.length === prev.length ? prev : remaining;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [activeClips.length]);
+
+  // Poll authenticated status every 5 seconds so drops wiped/burned on another device disappear.
+  useEffect(() => {
+    if (activeClips.length === 0) return;
+    let cancelled = false;
+    const checkStatus = async () => {
+      try {
+        const res = await fetch('/api/clips/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: activeClips.map((c) => ({ code: c.code, deleteToken: c.deleteToken })),
+          }),
+        });
+        const parsed = await parseJsonResponse<{ activeCodes?: string[] }>(res, 'Status check failed');
+        if (!cancelled && parsed.ok && Array.isArray(parsed.data?.activeCodes)) {
+          const alive = new Set(parsed.data.activeCodes);
+          setActiveClips((prev) => {
+            const kept = prev.filter((item) => alive.has(item.code));
+            return kept.length === prev.length ? prev : kept;
+          });
+        }
+      } catch {
+        // Ignore transient status poll errors.
+      }
+    };
+    const id = window.setInterval(checkStatus, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [activeClips]);
+
   const handleNewDrop = () => {
-    setCreatedClip(null);
     setTab('send');
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.setTimeout(() => {
+      document.getElementById('clipboard-text')?.focus();
+    }, 50);
   };
 
   const toggleTheme = () => {
@@ -182,8 +263,8 @@ export default function App() {
             Remote clipboard, encrypted &amp; temporary
           </h1>
           <p className="mt-3 text-base leading-relaxed text-[#556171] dark:text-[#94A3B8]">
-            Paste text or upload files to receive a unique 6-digit number and QR code. Everything is
-            encrypted at rest with AES-256-GCM and wiped automatically after 60 to 300 seconds.
+            Paste text, screenshots, or upload files to receive a unique 6- or 8-digit code and QR
+            code. Supports zero-knowledge browser encryption and automatic 60s–300s deletion.
           </p>
         </section>
 
@@ -234,14 +315,17 @@ export default function App() {
               {tab === 'send' ? (
                 <SendPanel
                   config={config}
-                  createdClip={createdClip}
-                  onClipCreated={(clip) => setCreatedClip(clip)}
-                  onClipCleared={() => setCreatedClip(null)}
+                  activeClips={activeClips}
+                  onClipCreated={handleClipCreated}
+                  onClipRemoved={handleClipRemoved}
                 />
               ) : (
                 <RetrievePanel
+                  defaultCodeLength={config.defaultCodeLength}
                   initialCode={pendingUrlCode}
+                  initialLinkKey={pendingLinkKey}
                   onInitialCodeConsumed={handleInitialCodeConsumed}
+                  onClipWiped={handleClipRemoved}
                 />
               )}
             </div>
@@ -257,19 +341,20 @@ export default function App() {
                 <dl className="mt-4 space-y-4 text-xs leading-relaxed">
                   <div>
                     <dt className="font-medium text-[#111827] dark:text-[#F1F5F9]">
-                      01. Encrypted in memory
+                      01. Zero-knowledge option
                     </dt>
                     <dd className="mt-0.5 text-[#556171] dark:text-[#94A3B8]">
-                      Uploaded text and files never touch disk in plaintext. Each drop uses a unique
-                      HKDF-derived AES-256-GCM key.
+                      Use Passphrase (PBKDF2) or Link key (URL #fragment) mode to encrypt in your
+                      browser before upload.
                     </dd>
                   </div>
                   <div className="border-t border-[#ECEFF3] dark:border-[#1E2738] pt-3.5">
                     <dt className="font-medium text-[#111827] dark:text-[#F1F5F9]">
-                      02. Short-lived 6-digit code
+                      02. Brute-force protection
                     </dt>
                     <dd className="mt-0.5 text-[#556171] dark:text-[#94A3B8]">
-                      Codes are stored only as HMAC hashes and protected with per-IP rate limiting.
+                      Codes are stored only as HMAC hashes with per-IP limits and exponential
+                      cooldown after repeated misses.
                     </dd>
                   </div>
                   <div className="border-t border-[#ECEFF3] dark:border-[#1E2738] pt-3.5">
@@ -277,8 +362,8 @@ export default function App() {
                       03. Automatic zero-wipe
                     </dt>
                     <dd className="mt-0.5 text-[#556171] dark:text-[#94A3B8]">
-                      A sweep runs every 5 seconds to overwrite expired encrypted blobs with zeros
-                      before unlinking them.
+                      Expired blobs are swept every 5 seconds and cleared from memory or overwritten
+                      with zeros before unlink.
                     </dd>
                   </div>
                 </dl>
@@ -293,7 +378,13 @@ export default function App() {
                 </span>
               </div>
               <div className="flex items-baseline justify-between text-xs">
-                <span className="text-[#556171] dark:text-[#94A3B8]">File upload limit</span>
+                <span className="text-[#556171] dark:text-[#94A3B8]">Storage quota</span>
+                <span className="font-mono tabular-nums font-medium text-[#111827] dark:text-[#F1F5F9]">
+                  {config.maxVaultMb} MB ({config.storageMode})
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between text-xs">
+                <span className="text-[#556171] dark:text-[#94A3B8]">Upload limit</span>
                 <span className="font-mono tabular-nums font-medium text-[#111827] dark:text-[#F1F5F9]">
                   {config.maxFileSizeMb} MB · {config.maxFiles} files
                 </span>
@@ -305,7 +396,7 @@ export default function App() {
                     onClick={() => setTab('retrieve')}
                     className="w-full inline-flex items-center justify-between px-3.5 py-2.5 rounded-lg bg-[#F7F8FA] dark:bg-[#0F141F] hover:bg-[#ECEFF3] dark:hover:bg-[#1A2232] text-xs font-medium text-[#111827] dark:text-[#F1F5F9] transition-colors cursor-pointer"
                   >
-                    <span>Have a 6-digit code?</span>
+                    <span>Have a lookup code?</span>
                     <ArrowRight className="w-3.5 h-3.5 text-[#556171] dark:text-[#94A3B8]" />
                   </button>
                 ) : (

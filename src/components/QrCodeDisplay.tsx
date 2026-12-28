@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
+import { Download } from 'lucide-react';
 import QRCode from 'qrcode';
 
 interface QrCodeDisplayProps {
   value: string;
   size?: number;
+  downloadName?: string;
 }
 
-export function QrCodeDisplay({ value, size = 188 }: QrCodeDisplayProps) {
+export function QrCodeDisplay({ value, size = 188, downloadName = 'copykosh-qr.png' }: QrCodeDisplayProps) {
   const [dataUrl, setDataUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -39,13 +41,23 @@ export function QrCodeDisplay({ value, size = 188 }: QrCodeDisplayProps) {
     };
   }, [value, size]);
 
+  const handleDownload = () => {
+    if (!dataUrl) return;
+    const anchor = document.createElement('a');
+    anchor.href = dataUrl;
+    anchor.download = downloadName;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  };
+
   if (failed) {
     return (
       <div
         className="flex items-center justify-center bg-[#F7F8FA] dark:bg-[#0F141F] border border-[#E2E6EC] dark:border-[#242E42] rounded-lg text-xs text-[#556171] dark:text-[#94A3B8] text-center p-4"
         style={{ width: size, height: size }}
       >
-        QR code unavailable. Enter the 6-digit number instead.
+        QR code unavailable. Enter the numeric code instead.
       </div>
     );
   }
@@ -61,15 +73,25 @@ export function QrCodeDisplay({ value, size = 188 }: QrCodeDisplayProps) {
   }
 
   return (
-    <div className="inline-flex items-center justify-center p-2.5 bg-white border border-[#E2E6EC] dark:border-[#2E3B52] rounded-xl">
-      <img
-        src={dataUrl}
-        alt="QR code to open this clipboard drop on another device"
-        width={size}
-        height={size}
-        referrerPolicy="no-referrer"
-        className="block rounded"
-      />
+    <div className="flex flex-col items-center gap-2">
+      <div className="inline-flex items-center justify-center p-2.5 bg-white border border-[#E2E6EC] dark:border-[#2E3B52] rounded-xl">
+        <img
+          src={dataUrl}
+          alt="QR code to open this clipboard drop on another device"
+          width={size}
+          height={size}
+          referrerPolicy="no-referrer"
+          className="block rounded"
+        />
+      </div>
+      <button
+        type="button"
+        onClick={handleDownload}
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-[#556171] dark:text-[#94A3B8] hover:text-[#111827] dark:hover:text-[#F1F5F9] transition-colors cursor-pointer"
+      >
+        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+        <span>Download QR</span>
+      </button>
     </div>
   );
 }

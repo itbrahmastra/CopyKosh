@@ -6,16 +6,28 @@ export const MIN_TTL_SECONDS = 60;
 export const MAX_TTL_SECONDS = 300;
 export const MAX_FILES_PER_CLIP = 5;
 export const MAX_TEXT_LENGTH = 500_000;
+export const MAX_CIPHERTEXT_TEXT_LENGTH = 720_000;
 export const MAX_ACTIVE_CLIPS = 500;
+export const SUPPORTED_CODE_LENGTHS = [6, 8] as const;
+export type CodeLength = (typeof SUPPORTED_CODE_LENGTHS)[number];
+export type StorageMode = 'disk' | 'memory';
+export type E2eeMode = 'none' | 'passphrase' | 'link-key';
 
 const MAGIC = Buffer.from('DNUM', 'ascii');
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2;
 const SALT_LEN = 16;
 const IV_LEN = 12;
 const AUTH_TAG_LEN = 16;
 const HEADER_PREFIX_LEN = MAGIC.length + 1 + SALT_LEN + 4;
 const SWEEP_INTERVAL_MS = 5_000;
 const ZERO_CHUNK = Buffer.alloc(64 * 1024);
+
+export class VaultCapacityError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'VaultCapacityError';
+  }
+}
 
 export interface StoredFileMeta {
   id: string;
@@ -29,18 +41,23 @@ export interface StoredFileMeta {
 interface EncryptedRecordMeta {
   id: string;
   codeHash: string;
+  codeLength: CodeLength;
   createdAt: number;
   expiresAt: number;
   ttlSeconds: number;
   burnAfterRead: boolean;
+  e2eeMode: E2eeMode;
+  e2eeSalt: string | null;
   deleteTokenHash: string;
   textByteLength: number;
+  storedBytes: number;
   files: StoredFileMeta[];
 }
 
 interface ActiveIndexEntry {
   meta: EncryptedRecordMeta;
-  filePath: string;
+  filePath: string | null;
+  memoryBlob: Buffer | null;
   downloadTokenHash: string | null;
   downloadedFileIds: Set<string>;
 }
@@ -54,10 +71,12 @@ export interface IncomingFile {
 export interface CreatedClipResult {
   code: string;
   formattedCode: string;
+  codeLength: CodeLength;
   createdAt: number;
   expiresAt: number;
   ttlSeconds: number;
   burnAfterRead: boolean;
+  e2eeMode: E2eeMode;
   deleteToken: string;
   hasText: boolean;
   textByteLength: number;
@@ -72,12 +91,15 @@ export interface CreatedClipResult {
 export interface RetrievedClipResult {
   code: string;
   formattedCode: string;
+  codeLength: CodeLength;
   createdAt: number;
   expiresAt: number;
   remainingSeconds: number;
   ttlSeconds: number;
   burnAfterRead: boolean;
   burned: boolean;
+  e2eeMode: E2eeMode;
+  e2eeSalt: string | null;
   hasText: boolean;
   text: string;
   downloadToken: string | null;
@@ -99,14 +121,28 @@ export interface DownloadedFileResult {
 }
 
 export function formatCode(code: string): string {
-  return code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
+  if (code.length === 6) return `${code.slice(0, 3)} ${code.slice(3)}`;
+  if (code.length === 8) return `${code.slice(0, 4)} ${code.slice(4)}`;
+  return code;
 }
 
 export function normalizeCode(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const digits = raw.replace(/[\s-]+/g, '');
-  if (!/^\d{6}$/.test(digits)) return null;
+  if (!/^(?:\d{6}|\d{8})$/.test(digits)) return null;
   return digits;
+}
+
+export function normalizeCodeLength(raw: unknown, fallback: CodeLength = 6): CodeLength {
+  const num = typeof raw === 'string' ? Number.parseInt(raw, 10) : Number(raw);
+  if (num === 8) return 8;
+  if (num === 6) return 6;
+  return fallback;
+}
+
+export function normalizeE2eeMode(raw: unknown): E2eeMode {
+  if (raw === 'passphrase' || raw === 'link-key') return raw;
+  return 'none';
 }
 
 export function sanitizeFilename(raw: string): string {
@@ -138,25 +174,40 @@ function safeTimingEqualHex(a: string, b: string): boolean {
 
 export class EncryptedVault {
   public readonly dataDir: string;
+  public readonly storageMode: StorageMode;
   public readonly defaultTtlSeconds: number;
+  public readonly defaultCodeLength: CodeLength;
   public readonly maxFileSizeBytes: number;
+  public readonly maxVaultBytes: number;
   public readonly ephemeralKey: boolean;
 
   private readonly masterKey: Buffer;
   private readonly hmacKey: Buffer;
   private readonly index = new Map<string, ActiveIndexEntry>();
+  private usedBytes = 0;
   private sweepTimer: NodeJS.Timeout | null = null;
 
   constructor() {
+    const rawStorageMode = (process.env.STORAGE_MODE || 'disk').trim().toLowerCase();
+    this.storageMode = rawStorageMode === 'memory' ? 'memory' : 'disk';
+
     const rawDir = process.env.CLIPBOARD_DATA_DIR || path.resolve(process.cwd(), 'data', 'vault');
     this.dataDir = path.resolve(rawDir);
 
     const parsedDefaultTtl = Number.parseInt(process.env.DEFAULT_TTL_SECONDS || '300', 10);
     this.defaultTtlSeconds = clampTtl(parsedDefaultTtl, MAX_TTL_SECONDS);
 
+    this.defaultCodeLength = normalizeCodeLength(process.env.DEFAULT_CODE_LENGTH, 6);
+
     const parsedMaxMb = Number.parseFloat(process.env.MAX_FILE_SIZE_MB || '10');
     const clampedMb = Number.isFinite(parsedMaxMb) ? Math.min(50, Math.max(1, parsedMaxMb)) : 10;
     this.maxFileSizeBytes = Math.round(clampedMb * 1024 * 1024);
+
+    const parsedVaultMb = Number.parseFloat(process.env.MAX_VAULT_MB || '128');
+    const clampedVaultMb = Number.isFinite(parsedVaultMb)
+      ? Math.min(2048, Math.max(16, parsedVaultMb))
+      : 128;
+    this.maxVaultBytes = Math.round(clampedVaultMb * 1024 * 1024);
 
     const envKey = (process.env.CLIPBOARD_MASTER_KEY || '').trim();
     if (envKey.length > 0) {
@@ -175,9 +226,21 @@ export class EncryptedVault {
       crypto.hkdfSync('sha256', this.masterKey, Buffer.alloc(0), Buffer.from('dropnum-hmac-v1'), 32),
     );
 
-    fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
-    this.recoverFromDisk();
+    if (this.storageMode === 'disk') {
+      fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
+      this.recoverFromDisk();
+    }
     this.startSweepTimer();
+  }
+
+  public isReady(): boolean {
+    if (this.storageMode === 'memory') return true;
+    try {
+      fs.accessSync(this.dataDir, fs.constants.R_OK | fs.constants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private deriveEnvelopeKey(salt: Buffer, purpose: 'meta' | 'payload'): Buffer {
@@ -271,45 +334,69 @@ export class EncryptedVault {
     }
   }
 
-  private readMetaFromFile(filePath: string): { meta: EncryptedRecordMeta; salt: Buffer; payloadOffset: number } {
+  private removeEntry(key: string, entry: ActiveIndexEntry): void {
+    this.index.delete(key);
+    this.usedBytes = Math.max(0, this.usedBytes - entry.meta.storedBytes);
+    if (entry.memoryBlob) {
+      entry.memoryBlob.fill(0);
+      entry.memoryBlob = null;
+    }
+    if (entry.filePath) {
+      this.secureRemoveFile(entry.filePath);
+    }
+  }
+
+  private parseHeaderAndMeta(rawPrefixReader: (offset: number, length: number) => Buffer): EncryptedRecordMeta {
+    const prefix = rawPrefixReader(0, HEADER_PREFIX_LEN);
+    if (prefix.length < HEADER_PREFIX_LEN) {
+      throw new Error('Truncated blob header');
+    }
+    const version = prefix[MAGIC.length];
+    if (!prefix.subarray(0, MAGIC.length).equals(MAGIC) || (version !== 1 && version !== FORMAT_VERSION)) {
+      throw new Error('Unrecognized blob format');
+    }
+    const salt = Buffer.from(prefix.subarray(MAGIC.length + 1, MAGIC.length + 1 + SALT_LEN));
+    const metaLen = prefix.readUInt32BE(MAGIC.length + 1 + SALT_LEN);
+    if (metaLen <= 0 || metaLen > 512 * 1024) {
+      throw new Error('Invalid metadata length');
+    }
+    const metaEnvelope = rawPrefixReader(HEADER_PREFIX_LEN, metaLen);
+    if (metaEnvelope.length < metaLen) {
+      throw new Error('Truncated metadata envelope');
+    }
+    const decryptedMeta = this.decryptEnvelope(metaEnvelope, salt, 'meta');
+    const parsed = JSON.parse(decryptedMeta.toString('utf8')) as Partial<EncryptedRecordMeta>;
+    return {
+      ...(parsed as EncryptedRecordMeta),
+      codeLength: parsed.codeLength === 8 ? 8 : 6,
+      e2eeMode: normalizeE2eeMode(parsed.e2eeMode),
+      e2eeSalt: typeof parsed.e2eeSalt === 'string' ? parsed.e2eeSalt : null,
+      storedBytes: typeof parsed.storedBytes === 'number' ? parsed.storedBytes : 0,
+    };
+  }
+
+  private readMetaFromFile(filePath: string): { meta: EncryptedRecordMeta; fileSize: number } {
+    const stat = fs.statSync(filePath);
     const fd = fs.openSync(filePath, 'r');
     try {
-      const prefix = Buffer.alloc(HEADER_PREFIX_LEN);
-      const readPrefix = fs.readSync(fd, prefix, 0, HEADER_PREFIX_LEN, 0);
-      if (readPrefix < HEADER_PREFIX_LEN) {
-        throw new Error('Truncated blob header');
-      }
-      if (!prefix.subarray(0, MAGIC.length).equals(MAGIC) || prefix[MAGIC.length] !== FORMAT_VERSION) {
-        throw new Error('Unrecognized blob format');
-      }
-      const salt = Buffer.from(prefix.subarray(MAGIC.length + 1, MAGIC.length + 1 + SALT_LEN));
-      const metaLen = prefix.readUInt32BE(MAGIC.length + 1 + SALT_LEN);
-      if (metaLen <= 0 || metaLen > 512 * 1024) {
-        throw new Error('Invalid metadata length');
-      }
-      const metaEnvelope = Buffer.alloc(metaLen);
-      const readMeta = fs.readSync(fd, metaEnvelope, 0, metaLen, HEADER_PREFIX_LEN);
-      if (readMeta < metaLen) {
-        throw new Error('Truncated metadata envelope');
-      }
-      const decryptedMeta = this.decryptEnvelope(metaEnvelope, salt, 'meta');
-      const parsed = JSON.parse(decryptedMeta.toString('utf8')) as EncryptedRecordMeta;
-      return {
-        meta: parsed,
-        salt,
-        payloadOffset: HEADER_PREFIX_LEN + metaLen,
-      };
+      const meta = this.parseHeaderAndMeta((offset, length) => {
+        const buf = Buffer.alloc(length);
+        const bytesRead = fs.readSync(fd, buf, 0, length, offset);
+        return buf.subarray(0, bytesRead);
+      });
+      return { meta, fileSize: stat.size };
     } finally {
       fs.closeSync(fd);
     }
   }
 
-  private readDecryptedPayload(filePath: string): { meta: EncryptedRecordMeta; payload: Buffer } {
-    const raw = fs.readFileSync(filePath);
-    if (raw.length < HEADER_PREFIX_LEN) {
+  private readDecryptedPayload(entry: ActiveIndexEntry): { meta: EncryptedRecordMeta; payload: Buffer } {
+    const raw = entry.memoryBlob ? entry.memoryBlob : entry.filePath ? fs.readFileSync(entry.filePath) : null;
+    if (!raw || raw.length < HEADER_PREFIX_LEN) {
       throw new Error('Truncated encrypted record');
     }
-    if (!raw.subarray(0, MAGIC.length).equals(MAGIC) || raw[MAGIC.length] !== FORMAT_VERSION) {
+    const version = raw[MAGIC.length];
+    if (!raw.subarray(0, MAGIC.length).equals(MAGIC) || (version !== 1 && version !== FORMAT_VERSION)) {
       throw new Error('Unrecognized encrypted record');
     }
     const salt = raw.subarray(MAGIC.length + 1, MAGIC.length + 1 + SALT_LEN);
@@ -320,7 +407,16 @@ export class EncryptedVault {
     }
     const metaEnvelope = raw.subarray(HEADER_PREFIX_LEN, payloadOffset);
     const payloadEnvelope = raw.subarray(payloadOffset);
-    const meta = JSON.parse(this.decryptEnvelope(metaEnvelope, salt, 'meta').toString('utf8')) as EncryptedRecordMeta;
+    const parsedMeta = JSON.parse(
+      this.decryptEnvelope(metaEnvelope, salt, 'meta').toString('utf8'),
+    ) as Partial<EncryptedRecordMeta>;
+    const meta: EncryptedRecordMeta = {
+      ...(parsedMeta as EncryptedRecordMeta),
+      codeLength: parsedMeta.codeLength === 8 ? 8 : 6,
+      e2eeMode: normalizeE2eeMode(parsedMeta.e2eeMode),
+      e2eeSalt: typeof parsedMeta.e2eeSalt === 'string' ? parsedMeta.e2eeSalt : null,
+      storedBytes: typeof parsedMeta.storedBytes === 'number' ? parsedMeta.storedBytes : raw.length,
+    };
     const payload = this.decryptEnvelope(payloadEnvelope, salt, 'payload');
     return { meta, payload };
   }
@@ -335,22 +431,29 @@ export class EncryptedVault {
     }
 
     for (const fileName of entries) {
-      if (!fileName.endsWith('.enc')) continue;
       const resolved = path.resolve(this.dataDir, fileName);
+      // Clean up any orphaned .tmp files left after an abrupt container restart.
+      if (fileName.endsWith('.tmp')) {
+        this.secureRemoveFile(resolved);
+        continue;
+      }
+      if (!fileName.endsWith('.enc')) continue;
       try {
-        const { meta } = this.readMetaFromFile(resolved);
+        const { meta, fileSize } = this.readMetaFromFile(resolved);
         if (!meta || typeof meta.expiresAt !== 'number' || meta.expiresAt <= now) {
           this.secureRemoveFile(resolved);
           continue;
         }
+        const storedBytes = meta.storedBytes || fileSize;
         this.index.set(meta.codeHash, {
-          meta,
+          meta: { ...meta, storedBytes },
           filePath: resolved,
+          memoryBlob: null,
           downloadTokenHash: null,
           downloadedFileIds: new Set<string>(),
         });
+        this.usedBytes += storedBytes;
       } catch {
-        // Unreadable (e.g. from previous ephemeral key) or corrupt temp blob: wipe cleanly.
         this.secureRemoveFile(resolved);
       }
     }
@@ -375,17 +478,18 @@ export class EncryptedVault {
     let removed = 0;
     for (const [codeHash, entry] of this.index.entries()) {
       if (entry.meta.expiresAt <= now) {
-        this.index.delete(codeHash);
-        this.secureRemoveFile(entry.filePath);
+        this.removeEntry(codeHash, entry);
         removed += 1;
       }
     }
     return removed;
   }
 
-  private generateUniqueCode(): { code: string; codeHash: string } {
+  private generateUniqueCode(codeLength: CodeLength): { code: string; codeHash: string } {
+    const min = codeLength === 8 ? 10_000_000 : 100_000;
+    const max = codeLength === 8 ? 100_000_000 : 1_000_000;
     for (let attempt = 0; attempt < 25; attempt += 1) {
-      const code = String(crypto.randomInt(100_000, 1_000_000));
+      const code = String(crypto.randomInt(min, max));
       const codeHash = this.hashToken(code);
       if (!this.index.has(codeHash)) {
         return { code, codeHash };
@@ -400,8 +504,7 @@ export class EncryptedVault {
     if (!direct) return null;
     if (!safeTimingEqualHex(direct.meta.codeHash, targetHash)) return null;
     if (direct.meta.expiresAt <= Date.now()) {
-      this.index.delete(targetHash);
-      this.secureRemoveFile(direct.filePath);
+      this.removeEntry(targetHash, direct);
       return null;
     }
     return { key: targetHash, entry: direct };
@@ -411,12 +514,27 @@ export class EncryptedVault {
     text: string;
     ttlSeconds: number;
     burnAfterRead: boolean;
+    codeLength?: CodeLength;
+    e2eeMode?: E2eeMode;
+    e2eeSalt?: string | null;
     files: IncomingFile[];
   }): CreatedClipResult {
     this.purgeExpired();
 
     if (this.index.size >= MAX_ACTIVE_CLIPS) {
-      throw new Error('Temporary vault is full. Please wait a moment for older clips to expire.');
+      throw new VaultCapacityError('Temporary vault is full. Wait a moment for older drops to expire.');
+    }
+
+    const e2eeMode = normalizeE2eeMode(input.e2eeMode);
+    const e2eeSalt =
+      e2eeMode === 'passphrase' &&
+      typeof input.e2eeSalt === 'string' &&
+      /^[A-Za-z0-9_-]{16,64}$/.test(input.e2eeSalt)
+        ? input.e2eeSalt
+        : null;
+
+    if (e2eeMode === 'passphrase' && !e2eeSalt) {
+      throw new Error('Missing encryption salt for passphrase-protected drop.');
     }
 
     const text = typeof input.text === 'string' ? input.text : '';
@@ -426,31 +544,43 @@ export class EncryptedVault {
     if (trimmedTextCheck.length === 0 && files.length === 0) {
       throw new Error('Enter text or attach at least one file.');
     }
-    if (text.length > MAX_TEXT_LENGTH) {
+    const maxAllowedText = e2eeMode === 'none' ? MAX_TEXT_LENGTH : MAX_CIPHERTEXT_TEXT_LENGTH;
+    if (text.length > maxAllowedText) {
       throw new Error('Text exceeds the 500 KB limit.');
     }
     if (files.length > MAX_FILES_PER_CLIP) {
-      throw new Error(`Attach at most ${MAX_FILES_PER_CLIP} files per clip.`);
+      throw new Error(`Attach at most ${MAX_FILES_PER_CLIP} files per drop.`);
     }
 
     let totalFileBytes = 0;
     for (const file of files) {
       totalFileBytes += file.buffer.length;
     }
-    if (totalFileBytes > this.maxFileSizeBytes) {
+    // Account for small AES-GCM overhead (28 bytes per file) when client-encrypted.
+    const maxAllowedBytes =
+      e2eeMode === 'none'
+        ? this.maxFileSizeBytes
+        : this.maxFileSizeBytes + files.length * 64 + 1024;
+    if (totalFileBytes > maxAllowedBytes) {
       const limitMb = Math.round(this.maxFileSizeBytes / (1024 * 1024));
       throw new Error(`Total file size exceeds the ${limitMb} MB limit.`);
     }
 
+    const textBuffer = Buffer.from(text, 'utf8');
+    const estimatedBlobBytes = textBuffer.length + totalFileBytes + 2048;
+    if (this.usedBytes + estimatedBlobBytes > this.maxVaultBytes) {
+      throw new VaultCapacityError('Temporary storage quota is currently full. Please retry shortly.');
+    }
+
+    const codeLength = normalizeCodeLength(input.codeLength, this.defaultCodeLength);
     const ttlSeconds = clampTtl(input.ttlSeconds, this.defaultTtlSeconds);
     const now = Date.now();
     const expiresAt = now + ttlSeconds * 1000;
     const id = crypto.randomUUID();
-    const { code, codeHash } = this.generateUniqueCode();
+    const { code, codeHash } = this.generateUniqueCode(codeLength);
     const deleteToken = crypto.randomBytes(24).toString('base64url');
     const deleteTokenHash = this.hashToken(deleteToken);
 
-    const textBuffer = Buffer.from(text, 'utf8');
     const chunks: Buffer[] = [textBuffer];
     let currentOffset = textBuffer.length;
 
@@ -477,12 +607,16 @@ export class EncryptedVault {
     const meta: EncryptedRecordMeta = {
       id,
       codeHash,
+      codeLength,
       createdAt: now,
       expiresAt,
       ttlSeconds,
       burnAfterRead: Boolean(input.burnAfterRead),
+      e2eeMode,
+      e2eeSalt,
       deleteTokenHash,
       textByteLength: textBuffer.length,
+      storedBytes: 0,
       files: storedFiles,
     };
 
@@ -496,25 +630,42 @@ export class EncryptedVault {
     salt.copy(header, MAGIC.length + 1);
     header.writeUInt32BE(metaEnvelope.length, MAGIC.length + 1 + SALT_LEN);
 
-    const filePath = this.resolveSafeBlobPath(id);
-    const tempPath = `${filePath}.tmp`;
-    fs.writeFileSync(tempPath, Buffer.concat([header, metaEnvelope, payloadEnvelope]), { mode: 0o600 });
-    fs.renameSync(tempPath, filePath);
+    const fullBlob = Buffer.concat([header, metaEnvelope, payloadEnvelope]);
+    meta.storedBytes = fullBlob.length;
 
-    this.index.set(codeHash, {
-      meta,
-      filePath,
-      downloadTokenHash: null,
-      downloadedFileIds: new Set<string>(),
-    });
+    if (this.storageMode === 'memory') {
+      this.index.set(codeHash, {
+        meta,
+        filePath: null,
+        memoryBlob: fullBlob,
+        downloadTokenHash: null,
+        downloadedFileIds: new Set<string>(),
+      });
+    } else {
+      const filePath = this.resolveSafeBlobPath(id);
+      const tempPath = `${filePath}.tmp`;
+      fs.writeFileSync(tempPath, fullBlob, { mode: 0o600 });
+      fs.renameSync(tempPath, filePath);
+      this.index.set(codeHash, {
+        meta,
+        filePath,
+        memoryBlob: null,
+        downloadTokenHash: null,
+        downloadedFileIds: new Set<string>(),
+      });
+    }
+
+    this.usedBytes += meta.storedBytes;
 
     return {
       code,
       formattedCode: formatCode(code),
+      codeLength,
       createdAt: now,
       expiresAt,
       ttlSeconds,
       burnAfterRead: meta.burnAfterRead,
+      e2eeMode,
       deleteToken,
       hasText: trimmedTextCheck.length > 0,
       textByteLength: textBuffer.length,
@@ -534,10 +685,9 @@ export class EncryptedVault {
     const { key, entry } = found;
     let decrypted;
     try {
-      decrypted = this.readDecryptedPayload(entry.filePath);
+      decrypted = this.readDecryptedPayload(entry);
     } catch {
-      this.index.delete(key);
-      this.secureRemoveFile(entry.filePath);
+      this.removeEntry(key, entry);
       return null;
     }
 
@@ -550,8 +700,7 @@ export class EncryptedVault {
     let burned = false;
 
     if (meta.burnAfterRead && meta.files.length === 0) {
-      this.index.delete(key);
-      this.secureRemoveFile(entry.filePath);
+      this.removeEntry(key, entry);
       burned = true;
     } else if (meta.files.length > 0) {
       downloadToken = crypto.randomBytes(24).toString('base64url');
@@ -561,12 +710,15 @@ export class EncryptedVault {
     return {
       code,
       formattedCode: formatCode(code),
+      codeLength: meta.codeLength,
       createdAt: meta.createdAt,
       expiresAt: meta.expiresAt,
       remainingSeconds: burned ? 0 : remainingSeconds,
       ttlSeconds: meta.ttlSeconds,
       burnAfterRead: meta.burnAfterRead,
       burned,
+      e2eeMode: meta.e2eeMode,
+      e2eeSalt: meta.e2eeSalt,
       hasText: text.length > 0,
       text,
       downloadToken,
@@ -604,10 +756,9 @@ export class EncryptedVault {
 
     let decrypted;
     try {
-      decrypted = this.readDecryptedPayload(entry.filePath);
+      decrypted = this.readDecryptedPayload(entry);
     } catch {
-      this.index.delete(key);
-      this.secureRemoveFile(entry.filePath);
+      this.removeEntry(key, entry);
       return null;
     }
 
@@ -619,8 +770,7 @@ export class EncryptedVault {
 
     let burned = false;
     if (entry.meta.burnAfterRead && entry.downloadedFileIds.size >= decrypted.meta.files.length) {
-      this.index.delete(key);
-      this.secureRemoveFile(entry.filePath);
+      this.removeEntry(key, entry);
       burned = true;
     }
 
@@ -644,8 +794,7 @@ export class EncryptedVault {
       return false;
     }
 
-    this.index.delete(key);
-    this.secureRemoveFile(entry.filePath);
+    this.removeEntry(key, entry);
     return true;
   }
 
@@ -661,8 +810,16 @@ export class EncryptedVault {
       return false;
     }
 
-    this.index.delete(key);
-    this.secureRemoveFile(entry.filePath);
+    this.removeEntry(key, entry);
     return true;
+  }
+
+  public isClipActive(code: string, deleteToken: string): boolean {
+    if (!deleteToken) return false;
+    const found = this.findEntryByCode(code);
+    if (!found) return false;
+
+    const presentedHash = this.hashToken(deleteToken);
+    return safeTimingEqualHex(found.entry.meta.deleteTokenHash, presentedHash);
   }
 }
