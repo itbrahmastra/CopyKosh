@@ -1,0 +1,6 @@
+{
+  "name": "Copy Kosh",
+  "description": "Encrypted remote clipboard for text and files with a unique 6-digit code, QR code sharing, and automatic 60s-300s self-destruction. Ready for self-hosted Docker deployment.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

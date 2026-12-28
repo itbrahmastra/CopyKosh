@@ -1,0 +1,107 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    background-color: #F7F8FA;
+    color: #111827;
+    color-scheme: light;
+  }
+
+  html.dark {
+    background-color: #0B0F17;
+    color: #F1F5F9;
+    color-scheme: dark;
+  }
+
+  button,
+  a,
+  input,
+  textarea {
+    &:focus-visible {
+      outline: 2px solid #2563EB;
+      outline-offset: 2px;
+    }
+  }
+}
+
+/* Custom subtle range slider for retention TTL */
+input[type="range"].ttl-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].ttl-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: #DCE2EA;
+}
+
+html.dark input[type="range"].ttl-slider::-webkit-slider-runnable-track {
+  background: #2E3B52;
+}
+
+input[type="range"].ttl-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -7px;
+  border-radius: 9999px;
+  background: #1D4ED8;
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 1px 3px rgba(17, 24, 39, 0.25);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html.dark input[type="range"].ttl-slider::-webkit-slider-thumb {
+  background: #3B82F6;
+  border-color: #131926;
+}
+
+input[type="range"].ttl-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.08);
+}
+
+input[type="range"].ttl-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: #DCE2EA;
+}
+
+html.dark input[type="range"].ttl-slider::-moz-range-track {
+  background: #2E3B52;
+}
+
+input[type="range"].ttl-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #1D4ED8;
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 1px 3px rgba(17, 24, 39, 0.25);
+}
+
+html.dark input[type="range"].ttl-slider::-moz-range-thumb {
+  background: #3B82F6;
+  border-color: #131926;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

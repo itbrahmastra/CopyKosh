@@ -1,0 +1,27 @@
+services:
+  copykosh:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: copykosh
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      # Generate a 32-byte hex key with: openssl rand -hex 32
+      # If left empty, Copy Kosh creates a random in-memory key on each boot.
+      CLIPBOARD_MASTER_KEY: "${CLIPBOARD_MASTER_KEY:-}"
+      CLIPBOARD_DATA_DIR: /data/vault
+      DEFAULT_TTL_SECONDS: "${DEFAULT_TTL_SECONDS:-300}"
+      MAX_FILE_SIZE_MB: "${MAX_FILE_SIZE_MB:-10}"
+    # Memory-backed tmpfs ensures encrypted temp blobs never hit persistent disk.
+    tmpfs:
+      - /data/vault:size=256M,mode=0700,uid=1000,gid=1000
+      - /tmp:size=64M,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
